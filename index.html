@@ -1,0 +1,915 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR Dragon Battle</title>
+    <!-- Tailwind CSS สำหรับ UI -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Three.js สำหรับ 3D กราฟิก -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    
+    <!-- MediaPipe Hands สำหรับ AI ตรวจจับมือ -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background-color: #000; font-family: 'Inter', sans-serif; }
+        
+        /* กล้องวิดีโอ (พื้นหลัง AR) */
+        #video-bg {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            object-fit: cover;
+            z-index: 1;
+            transform: scaleX(-1); /* สลับซ้ายขวาเหมือนกระจก */
+        }
+
+        /* Canvas สำหรับ Three.js */
+        #game-canvas {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 5;
+            pointer-events: none; /* ให้คลิกทะลุไปโดน UI ได้ */
+        }
+
+        /* Debug Canvas ของ MediaPipe */
+        #debug-canvas {
+            position: absolute;
+            top: 10px; right: 10px; width: 160px; height: 120px;
+            z-index: 10;
+            background: rgba(0,0,0,0.5);
+            border: 2px solid white;
+            border-radius: 8px;
+            transform: scaleX(-1);
+        }
+
+        /* UI Layer */
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 20;
+            pointer-events: none;
+        }
+
+        .pointer-events-auto { pointer-events: auto; }
+        
+        /* สไตล์หลอดเลือด */
+        .health-bar-container { background-color: rgba(0,0,0,0.5); border: 2px solid #333; }
+        .health-bar-fill { transition: width 0.2s ease-out; }
+    </style>
+</head>
+<body>
+
+    <!-- Video Feed (เพิ่ม muted สำหรับ Autoplay Compatibility) -->
+    <video id="video-bg" autoplay playsinline muted></video>
+    
+    <!-- MediaPipe Debug -->
+    <canvas id="debug-canvas"></canvas>
+
+    <!-- UI Overlay -->
+    <div id="ui-layer" class="flex flex-col justify-between p-4">
+        
+        <!-- Top HUD -->
+        <div class="flex justify-between items-start">
+            <!-- Player Stats -->
+            <div class="w-1/3 min-w-[150px]">
+                <div class="text-white font-bold text-lg mb-1 drop-shadow-md">มังกรของคุณ (Lv.<span id="player-level">1</span>)</div>
+                <div class="health-bar-container w-full max-w-sm h-6 rounded-full overflow-hidden">
+                    <div id="player-hp" class="health-bar-fill bg-green-500 h-full w-full"></div>
+                </div>
+                <div class="flex gap-4 mt-2 text-white font-bold drop-shadow-md text-sm md:text-base">
+                    <span>🔥 EXP: <span id="player-exp" class="text-yellow-400">0</span>/100</span>
+                    <span>💎 คริสตัล: <span id="player-crystal" class="text-cyan-400">0</span></span>
+                </div>
+            </div>
+
+            <!-- Wave Display -->
+            <div class="w-1/3 flex justify-center mt-2">
+                <div class="bg-black bg-opacity-60 px-4 md:px-6 py-2 rounded-full border border-gray-500 text-white font-bold text-xl md:text-2xl drop-shadow-[0_0_10px_rgba(255,255,255,0.8)]">
+                    เวฟ: <span id="wave-display" class="text-yellow-400">1</span>
+                </div>
+            </div>
+
+            <!-- Boss/Enemy Stats -->
+            <div id="enemy-ui" class="w-1/3 min-w-[150px] opacity-0 transition-opacity duration-300">
+                <div class="text-white font-bold text-lg mb-1 text-right drop-shadow-md" id="enemy-name">ศัตรู: มังกรไฟ</div>
+                <div class="health-bar-container w-full max-w-sm ml-auto h-6 rounded-full overflow-hidden flex justify-end">
+                    <div id="enemy-hp" class="health-bar-fill bg-red-600 h-full w-full origin-right"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Middle UI: Gesture Info -->
+        <div class="text-center text-white opacity-80 pointer-events-none mt-10">
+            <h2 id="gesture-text" class="text-3xl md:text-4xl font-bold text-yellow-300 drop-shadow-[0_0_10px_rgba(255,255,0,0.8)]">เตรียมพร้อม...</h2>
+        </div>
+
+        <!-- Bottom HUD: Controls Guide -->
+        <div id="controls-guide" class="flex justify-center flex-wrap gap-2 md:gap-4 mb-4 mx-2 md:mx-4">
+            <div class="bg-black bg-opacity-60 text-white p-2 rounded-lg text-xs md:text-sm border border-gray-600">
+                👊 กำหมัด = ยิงลูกไฟ
+            </div>
+            <div class="bg-black bg-opacity-60 text-white p-2 rounded-lg text-xs md:text-sm border border-gray-600">
+                ✋ แบมือ = กางโล่
+            </div>
+            <div class="bg-black bg-opacity-60 text-white p-2 rounded-lg text-xs md:text-sm border border-gray-600">
+                ✌ สองนิ้ว = ยิงน้ำแข็ง
+            </div>
+            <div class="bg-black bg-opacity-60 text-white p-2 rounded-lg text-xs md:text-sm border border-gray-600">
+                ขยับมือ = บังคับมังกร
+            </div>
+        </div>
+    </div>
+
+    <!-- Level Up Screen -->
+    <div id="levelup-screen" class="absolute top-0 left-0 w-full h-full bg-black bg-opacity-80 backdrop-blur-sm z-[60] hidden flex-col items-center justify-center pointer-events-auto p-4">
+        <h2 class="text-5xl md:text-6xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 to-yellow-600 mb-2 drop-shadow-[0_0_20px_rgba(250,204,21,0.8)] text-center">LEVEL UP!</h2>
+        <p class="text-white text-xl md:text-2xl mb-8 drop-shadow-md text-center">เลเวล <span id="new-level-display" class="text-yellow-400 font-bold">2</span>! เลือกความสามารถใหม่</p>
+        
+        <div id="skill-choices" class="flex gap-4 md:gap-6 mb-8 max-w-5xl flex-wrap justify-center w-full">
+            <!-- JS will inject buttons here -->
+        </div>
+    </div>
+
+    <!-- Start / Game Over Screen -->
+    <div id="menu-screen" class="absolute top-0 left-0 w-full h-full bg-black bg-opacity-80 z-50 flex flex-col items-center justify-center pointer-events-auto p-4">
+        <h1 class="text-5xl md:text-6xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-red-500 to-yellow-500 mb-8 drop-shadow-lg text-center">AR DRAGON BATTLE</h1>
+        <p class="text-white text-base md:text-lg mb-8 max-w-lg text-center">ควบคุมมังกรของคุณด้วยท่าทางมือผ่านกล้อง!<br>เปิดกล้องและขยับมือเพื่อเริ่มเกม</p>
+        <button id="start-btn" class="px-6 py-3 md:px-8 md:py-4 bg-red-600 hover:bg-red-500 text-white font-bold rounded-full text-xl md:text-2xl transition shadow-[0_0_20px_rgba(220,38,38,0.6)]">
+            เริ่มต้นการต่อสู้
+        </button>
+        <div id="loading-text" class="text-yellow-400 mt-4 text-center font-bold hidden px-4">กำลังโหลดระบบ (รอสักครู่)...</div>
+    </div>
+
+    <!-- Shop Screen -->
+    <div id="shop-screen" class="absolute top-0 left-0 w-full h-full bg-black bg-opacity-90 z-40 hidden flex-col items-center justify-center pointer-events-auto p-4 overflow-y-auto">
+        <h2 class="text-4xl md:text-5xl font-bold text-cyan-400 mb-6 drop-shadow-[0_0_15px_rgba(34,211,238,0.8)] mt-10 md:mt-0">ร้านค้าอัปเกรด</h2>
+        <p class="text-white text-lg md:text-xl mb-6">คริสตัลที่มี: <span id="shop-crystal-display" class="text-cyan-300 font-bold text-2xl">0</span> 💎</p>
+        
+        <div class="flex flex-wrap justify-center gap-4 md:gap-6 mb-8">
+            <!-- Upgrade HP -->
+            <button onclick="buyUpgrade('hp')" class="flex flex-col items-center bg-gray-800 border-2 border-green-500 rounded-xl p-4 md:p-6 hover:bg-gray-700 transition w-40 md:w-48">
+                <span class="text-3xl md:text-4xl mb-2">❤️</span>
+                <span class="text-white font-bold mb-2 text-sm md:text-base">เพิ่ม Max HP</span>
+                <span class="text-xs md:text-sm text-gray-300 text-center mb-4">+50 HP & ฟื้นฟูเต็ม</span>
+                <span class="bg-black text-cyan-300 px-4 py-1 rounded-full text-sm font-bold">20 💎</span>
+            </button>
+            
+            <!-- Upgrade Damage -->
+            <button onclick="buyUpgrade('damage')" class="flex flex-col items-center bg-gray-800 border-2 border-red-500 rounded-xl p-4 md:p-6 hover:bg-gray-700 transition w-40 md:w-48">
+                <span class="text-3xl md:text-4xl mb-2">⚔️</span>
+                <span class="text-white font-bold mb-2 text-sm md:text-base">เพิ่มพลังโจมตี</span>
+                <span class="text-xs md:text-sm text-gray-300 text-center mb-4">+10 Damage</span>
+                <span class="bg-black text-cyan-300 px-4 py-1 rounded-full text-sm font-bold">30 💎</span>
+            </button>
+
+            <!-- Upgrade Cooldown -->
+            <button onclick="buyUpgrade('cooldown')" class="flex flex-col items-center bg-gray-800 border-2 border-yellow-500 rounded-xl p-4 md:p-6 hover:bg-gray-700 transition w-40 md:w-48">
+                <span class="text-3xl md:text-4xl mb-2">⚡</span>
+                <span class="text-white font-bold mb-2 text-sm md:text-base">ยิงเร็วขึ้น</span>
+                <span class="text-xs md:text-sm text-gray-300 text-center mb-4">ลดคูลดาวน์ลง</span>
+                <span class="bg-black text-cyan-300 px-4 py-1 rounded-full text-sm font-bold">40 💎</span>
+            </button>
+        </div>
+
+        <button onclick="closeShop()" class="px-6 py-3 md:px-8 md:py-3 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-full text-lg md:text-xl transition shadow-[0_0_15px_rgba(37,99,235,0.6)] mb-10">
+            ลุยเวฟต่อไป ➡️
+        </button>
+    </div>
+
+    <script>
+        // --- Game State ---
+        const GameState = {
+            isRunning: false,
+            isShopOpen: false,
+            isLevelUpOpen: false,
+            openShopAfterLevelUp: false,
+            wave: 1, 
+            player: { 
+                hp: 100, maxHp: 100, exp: 0, level: 1, crystals: 0, positionX: 0, isShielded: false, damage: 20,
+                skills: { lightning: false, vampire: false, doubleShot: false, freeze: false, crit: false, tripleShot: false, rapidFire: false, wealthy: false, poison: false }
+            },
+            enemy: { active: false, hp: 100, maxHp: 100, type: 'fire', mesh: null, lastShootTime: 0, isBoss: false, freezeTime: 0, poisonEndTime: 0, lastPoisonTick: 0 },
+            projectiles: [],
+            particles: [],
+            lastShootTime: 0,
+            shootCooldown: 500,
+            currentGestures: [],
+            handPosition: { x: 0.5, y: 0.5 }
+        };
+
+        // --- Skills Pool ---
+        const SKILL_POOL = [
+            { id: 'lightning', name: 'เวทย์สายฟ้า ⚡', desc: 'ปลดล็อกท่า "ชี้ 1 นิ้ว" ยิงสายฟ้า', icon: '⚡' },
+            { id: 'vampire', name: 'ดูดเลือด 🦇', desc: 'โจมตีโดนศัตรู จะฟื้นฟู HP 2 หน่วย', icon: '🦇' },
+            { id: 'doubleShot', name: 'มังกรแฝด 🔥', desc: 'ยิงลูกไฟพร้อมกันทีละ 2 ลูก', icon: '🔥' },
+            { id: 'tripleShot', name: 'มังกรสามหัว 🐉', desc: 'ลูกไฟกระจายออก 3 ทิศทาง', icon: '🐉' },
+            { id: 'freeze', name: 'แช่แข็ง ❄️', desc: 'ยิงน้ำแข็งทำศัตรูหยุดนิ่ง 1 วินาที', icon: '❄️' },
+            { id: 'crit', name: 'ตาเหยี่ยว 🎯', desc: 'โอกาสติดคริติคอล 20% (ดาเมจ x2)', icon: '🎯' },
+            { id: 'rapidFire', name: 'ปืนกลรัว 🔫', desc: 'ลดคูลดาวน์การยิงทั้งหมดลง 30%', icon: '🔫' },
+            { id: 'wealthy', name: 'นักล่าสมบัติ 💰', desc: 'คริสตัลจากศัตรูเพิ่มขึ้น 50%', icon: '💰' },
+            { id: 'poison', name: 'พิษร้ายกาจ ☠️', desc: 'ศัตรูที่โดนโจมตีจะติดพิษ', icon: '☠️' }
+        ];
+
+        // --- DOM Elements ---
+        const videoElement = document.getElementById('video-bg');
+        const debugCanvas = document.getElementById('debug-canvas');
+        const debugCtx = debugCanvas.getContext('2d');
+        const gestureText = document.getElementById('gesture-text');
+        const startBtn = document.getElementById('start-btn');
+        const menuScreen = document.getElementById('menu-screen');
+        const loadingText = document.getElementById('loading-text');
+
+        // --- Three.js Setup ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 10;
+
+        const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.domElement.id = 'game-canvas';
+        document.body.appendChild(renderer.domElement);
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(0, 10, 5);
+        scene.add(dirLight);
+
+        // --- Assets Creation ---
+        function createDragonMesh(colorTheme, isEnemy = false) {
+            const group = new THREE.Group();
+            const material = new THREE.MeshStandardMaterial({ color: colorTheme, roughness: 0.5 });
+            
+            const headGeom = new THREE.BoxGeometry(1, 1, 1.5);
+            const head = new THREE.Mesh(headGeom, material);
+            head.position.set(0, 0.5, isEnemy ? -1 : 1);
+            group.add(head);
+
+            const bodyGeom = new THREE.BoxGeometry(1.5, 1.5, 3);
+            const body = new THREE.Mesh(bodyGeom, material);
+            group.add(body);
+
+            const wingGeom = new THREE.BoxGeometry(4, 0.2, 1.5);
+            const wingMat = new THREE.MeshStandardMaterial({ color: 0x333333 });
+            const wings = new THREE.Mesh(wingGeom, wingMat);
+            wings.position.set(0, 0.5, 0);
+            group.add(wings);
+
+            group.scale.set(1.5, 1.5, 1.5);
+            return group;
+        }
+
+        const playerDragon = createDragonMesh(0x22c55e); // สีเขียว
+        playerDragon.scale.set(0.5, 0.5, 0.5); 
+        playerDragon.position.set(0, -3, 5);
+        scene.add(playerDragon);
+
+        const shieldGeom = new THREE.SphereGeometry(3.5, 16, 16);
+        const shieldMat = new THREE.MeshBasicMaterial({ color: 0x00ffff, transparent: true, opacity: 0.3, wireframe: true });
+        const playerShield = new THREE.Mesh(shieldGeom, shieldMat);
+        playerShield.visible = false;
+        playerDragon.add(playerShield);
+
+        // --- Enemy System ---
+        function spawnEnemy() {
+            if (GameState.enemy.mesh) {
+                scene.remove(GameState.enemy.mesh);
+            }
+            
+            const isBossWave = GameState.wave % 5 === 0;
+            let chosen;
+
+            if (isBossWave) {
+                chosen = { type: 'Boss', color: 0xffaa00, hp: 800 + (GameState.wave * 80), scale: 2.5 };
+                document.getElementById('enemy-hp').classList.remove('bg-red-600', 'bg-purple-600');
+                document.getElementById('enemy-hp').classList.add('bg-purple-600');
+            } else {
+                const types = [
+                    { type: 'Fire', color: 0xff0000, hp: 300 + (GameState.wave * 30), scale: 1.5 },
+                    { type: 'Ice', color: 0x00aaff, hp: 350 + (GameState.wave * 30), scale: 1.5 },
+                    { type: 'Shadow', color: 0x5500aa, hp: 400 + (GameState.wave * 30), scale: 1.5 }
+                ];
+                chosen = types[Math.floor(Math.random() * types.length)];
+                document.getElementById('enemy-hp').classList.remove('bg-red-600', 'bg-purple-600');
+                document.getElementById('enemy-hp').classList.add('bg-red-600');
+            }
+            
+            GameState.enemy.mesh = createDragonMesh(chosen.color, true);
+            GameState.enemy.mesh.scale.set(chosen.scale, chosen.scale, chosen.scale); 
+            GameState.enemy.mesh.position.set(0, 2, -10);
+            scene.add(GameState.enemy.mesh);
+            
+            GameState.enemy.active = true;
+            GameState.enemy.hp = chosen.hp;
+            GameState.enemy.maxHp = chosen.hp;
+            GameState.enemy.type = chosen.type;
+            GameState.enemy.lastShootTime = Date.now();
+            GameState.enemy.isBoss = isBossWave; 
+
+            document.getElementById('enemy-ui').style.opacity = '1';
+            document.getElementById('enemy-name').innerText = isBossWave ? `⚠️ บอสเวฟ ${GameState.wave}: ราชันย์มังกร ⚠️` : `ศัตรู: มังกร ${chosen.type}`;
+            updateUI();
+        }
+
+        // --- Combat System ---
+        function shootProjectile(isPlayer, type = 'fire', bypassCooldown = false) {
+            const now = Date.now();
+            if (isPlayer && !bypassCooldown) {
+                if (now - GameState.lastShootTime < GameState.shootCooldown) return;
+                GameState.lastShootTime = now;
+            }
+
+            const color = type === 'fire' ? 0xff5500 : (type === 'ice' ? 0x00ffff : (type === 'boss' ? 0xffaa00 : (type === 'lightning' ? 0xffff00 : 0xff00ff)));
+            const radius = type === 'boss' ? 0.7 : (type === 'lightning' ? 0.25 : 0.4);
+            const geom = new THREE.SphereGeometry(radius, 8, 8);
+            const mat = new THREE.MeshBasicMaterial({ color: color });
+            const proj = new THREE.Mesh(geom, mat);
+
+            if (isPlayer) {
+                let finalDamage = GameState.player.damage;
+                let isCrit = false;
+                if (GameState.player.skills.crit && Math.random() < 0.20) {
+                    finalDamage *= 2;
+                    isCrit = true;
+                }
+
+                const speedZ = type === 'lightning' ? -1.0 : -0.5;
+
+                proj.position.copy(playerDragon.position);
+                proj.position.z -= 1; 
+                proj.userData = { isPlayer: true, velocity: new THREE.Vector3(0, 0, speedZ), damage: finalDamage, type: type, isCrit: isCrit };
+                
+                scene.add(proj);
+                GameState.projectiles.push(proj);
+
+                if (GameState.player.skills.tripleShot && type === 'fire') {
+                    const proj2 = new THREE.Mesh(geom, mat);
+                    proj2.position.copy(playerDragon.position);
+                    proj2.position.x -= 0.5;
+                    proj2.position.z -= 1;
+                    proj2.userData = { isPlayer: true, velocity: new THREE.Vector3(-0.15, 0, speedZ), damage: finalDamage, type: type, isCrit: isCrit };
+                    scene.add(proj2);
+                    GameState.projectiles.push(proj2);
+
+                    const proj3 = new THREE.Mesh(geom, mat);
+                    proj3.position.copy(playerDragon.position);
+                    proj3.position.x += 0.5;
+                    proj3.position.z -= 1;
+                    proj3.userData = { isPlayer: true, velocity: new THREE.Vector3(0.15, 0, speedZ), damage: finalDamage, type: type, isCrit: isCrit };
+                    scene.add(proj3);
+                    GameState.projectiles.push(proj3);
+                }
+                else if (GameState.player.skills.doubleShot && type === 'fire') {
+                    proj.position.x -= 0.5; 
+
+                    const proj2 = new THREE.Mesh(geom, mat);
+                    proj2.position.copy(playerDragon.position);
+                    proj2.position.x += 0.5; 
+                    proj2.position.z -= 1;
+                    proj2.userData = { isPlayer: true, velocity: new THREE.Vector3(0, 0, speedZ), damage: finalDamage, type: type, isCrit: isCrit };
+                    scene.add(proj2);
+                    GameState.projectiles.push(proj2);
+                }
+
+            } else {
+                if(!GameState.enemy.active || !GameState.enemy.mesh) return; // Safegaurd
+                proj.position.copy(GameState.enemy.mesh.position);
+                proj.position.z += 1;
+                const dir = new THREE.Vector3().subVectors(playerDragon.position, proj.position).normalize();
+                const speed = type === 'boss' ? 0.4 : 0.3;
+                // ลดดาเมจบอสเหลือ 40, ศัตรูธรรมดาเหลือ 15
+                proj.userData = { isPlayer: false, velocity: dir.multiplyScalar(speed), damage: type === 'boss' ? 40 : 15, type: type };
+                
+                scene.add(proj);
+                GameState.projectiles.push(proj);
+            }
+        }
+
+        function createExplosion(position, color) {
+            const particleCount = 20;
+            const geom = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+            const mat = new THREE.MeshBasicMaterial({ color: color });
+            
+            for (let i = 0; i < particleCount; i++) {
+                const particle = new THREE.Mesh(geom, mat);
+                particle.position.copy(position);
+                
+                const vx = (Math.random() - 0.5) * 0.5;
+                const vy = (Math.random() - 0.5) * 0.5;
+                const vz = (Math.random() - 0.5) * 0.5;
+                
+                particle.userData = { velocity: new THREE.Vector3(vx, vy, vz), life: 1.0 };
+                scene.add(particle);
+                GameState.particles.push(particle);
+            }
+        }
+
+        // --- MediaPipe Hands AI ---
+        const hands = new Hands({
+            locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }
+        });
+
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults(onHandResults);
+
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => {
+                // Ensure video is ready before sending to AI to prevent errors
+                if(GameState.isRunning && !GameState.isShopOpen && videoElement.readyState >= 2 && videoElement.videoWidth > 0) {
+                    await hands.send({ image: videoElement });
+                }
+            },
+            width: 640,
+            height: 480
+        });
+
+        function onHandResults(results) {
+            debugCtx.save();
+            debugCtx.clearRect(0, 0, debugCanvas.width, debugCanvas.height);
+            debugCtx.drawImage(results.image, 0, 0, debugCanvas.width, debugCanvas.height);
+            
+            GameState.currentGestures = [];
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const mainHand = results.multiHandLandmarks[0];
+                if(mainHand[9]) {
+                    GameState.handPosition.x = mainHand[9].x; 
+                    GameState.handPosition.y = mainHand[9].y;
+                }
+
+                for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                    const landmarks = results.multiHandLandmarks[i];
+                    
+                    // ป้องกัน error หากไลบรารีโหลดไม่สมบูรณ์
+                    if (window.drawConnectors && window.HAND_CONNECTIONS) {
+                        drawConnectors(debugCtx, landmarks, HAND_CONNECTIONS, {color: '#00FF00', lineWidth: 2});
+                    }
+                    if (window.drawLandmarks) {
+                        drawLandmarks(debugCtx, landmarks, {color: '#FF0000', lineWidth: 1, radius: 2});
+                    }
+                    
+                    const gesture = analyzeGesture(landmarks);
+                    if (gesture !== 'none') {
+                        GameState.currentGestures.push(gesture);
+                    }
+                }
+            }
+            debugCtx.restore();
+        }
+
+        function analyzeGesture(lm) {
+            // ป้องกัน error หากจุด landmark ไม่ครบ
+            if(!lm || lm.length < 21) return 'none';
+
+            const isFingerOpen = (tip, pip) => lm[tip] && lm[pip] && lm[tip].y < lm[pip].y;
+
+            const indexOpen = isFingerOpen(8, 6);
+            const middleOpen = isFingerOpen(12, 10);
+            const ringOpen = isFingerOpen(16, 14);
+            const pinkyOpen = isFingerOpen(20, 18);
+
+            let gesture = 'none';
+
+            if (!indexOpen && !middleOpen && !ringOpen && !pinkyOpen) {
+                gesture = 'fist';
+            } else if (indexOpen && middleOpen && ringOpen && pinkyOpen) {
+                gesture = 'open';
+            } else if (indexOpen && middleOpen && !ringOpen && !pinkyOpen) {
+                gesture = 'peace';
+            } else if (indexOpen && !middleOpen && !ringOpen && !pinkyOpen) {
+                gesture = 'point';
+            }
+
+            return gesture;
+        }
+
+        // --- Game Logic Update ---
+        function updateGame() {
+            if (!GameState.isRunning || GameState.isShopOpen || GameState.isLevelUpOpen) return;
+
+            const targetX = (GameState.handPosition.x - 0.5) * -16; 
+            playerDragon.position.x += (targetX - playerDragon.position.x) * 0.1; 
+            
+            const targetY = (GameState.handPosition.y - 0.5) * -12 - 2; 
+            playerDragon.position.y += (targetY - playerDragon.position.y) * 0.1; 
+            
+            playerDragon.rotation.z = (targetX - playerDragon.position.x) * 0.05;
+            playerDragon.rotation.x = (targetY - playerDragon.position.y) * 0.05;
+
+            playerShield.visible = false;
+            GameState.player.isShielded = false;
+
+            let isShootingFire = false;
+            let isShootingIce = false;
+            let isShootingLightning = false;
+            let isShielding = false;
+
+            for (const gesture of GameState.currentGestures) {
+                if (gesture === 'open') isShielding = true;
+                if (gesture === 'fist') isShootingFire = true;
+                if (gesture === 'peace') isShootingIce = true;
+                if (gesture === 'point' && GameState.player.skills.lightning) isShootingLightning = true;
+            }
+
+            let actionTexts = [];
+            const now = Date.now();
+            const canShoot = now - GameState.lastShootTime >= GameState.shootCooldown;
+            let hasShot = false;
+
+            if (isShielding) {
+                playerShield.visible = true;
+                GameState.player.isShielded = true;
+                actionTexts.push("🛡️ กางโล่");
+            }
+
+            if (canShoot) {
+                if (isShootingFire) { shootProjectile(true, 'fire', true); hasShot = true; actionTexts.push("🔥 ยิงไฟ"); }
+                if (isShootingIce) { shootProjectile(true, 'ice', true); hasShot = true; actionTexts.push("❄️ น้ำแข็ง"); }
+                if (isShootingLightning) { shootProjectile(true, 'lightning', true); hasShot = true; actionTexts.push("⚡ สายฟ้า"); }
+                
+                if (hasShot) GameState.lastShootTime = now;
+            } else {
+                if (isShootingFire) actionTexts.push("🔥 (ชาร์จ)");
+                if (isShootingIce) actionTexts.push("❄️ (ชาร์จ)");
+                if (isShootingLightning) actionTexts.push("⚡ (ชาร์จ)");
+            }
+
+            if (actionTexts.length > 0) {
+                gestureText.innerText = actionTexts.join(" + ");
+                gestureText.className = "text-2xl md:text-4xl font-bold text-white drop-shadow-lg";
+            } else {
+                gestureText.innerText = "";
+            }
+
+            for (let i = GameState.projectiles.length - 1; i >= 0; i--) {
+                const p = GameState.projectiles[i];
+                p.position.add(p.userData.velocity);
+
+                if (p.position.z < -20 || p.position.z > 20) {
+                    scene.remove(p);
+                    GameState.projectiles.splice(i, 1);
+                    continue;
+                }
+
+                if (p.userData.isPlayer && GameState.enemy.active && GameState.enemy.mesh) {
+                    const dist = p.position.distanceTo(GameState.enemy.mesh.position);
+                    if (dist < 3.0) { 
+                        createExplosion(p.position, p.userData.isCrit ? 0xffffff : (p.material && p.material.color ? p.material.color.getHex() : 0xff5500));
+                        damageEnemy(p.userData.damage);
+                        
+                        if (GameState.player.skills.vampire) {
+                            GameState.player.hp = Math.min(GameState.player.maxHp, GameState.player.hp + 2);
+                        }
+                        
+                        if (GameState.player.skills.freeze && p.userData.type === 'ice') {
+                            GameState.enemy.freezeTime = Date.now() + 1000;
+                        }
+
+                        if (GameState.player.skills.poison) {
+                            GameState.enemy.poisonEndTime = Date.now() + 3000; 
+                        }
+
+                        scene.remove(p);
+                        GameState.projectiles.splice(i, 1);
+                    }
+                } else if (!p.userData.isPlayer) {
+                    const dist = p.position.distanceTo(playerDragon.position);
+                    if (dist < 2.5) {
+                        createExplosion(p.position, (p.material && p.material.color ? p.material.color.getHex() : 0xff0000));
+                        if (!GameState.player.isShielded) {
+                            damagePlayer(p.userData.damage);
+                        }
+                        scene.remove(p);
+                        GameState.projectiles.splice(i, 1);
+                    }
+                }
+            }
+
+            for (let i = GameState.particles.length - 1; i >= 0; i--) {
+                const pt = GameState.particles[i];
+                pt.position.add(pt.userData.velocity);
+                pt.userData.life -= 0.05;
+                pt.scale.setScalar(pt.userData.life);
+                if (pt.userData.life <= 0) {
+                    scene.remove(pt);
+                    GameState.particles.splice(i, 1);
+                }
+            }
+
+            if (GameState.enemy.active && GameState.enemy.mesh) {
+                if (now < GameState.enemy.poisonEndTime && now - GameState.enemy.lastPoisonTick >= 500) {
+                    damageEnemy(4); 
+                    GameState.enemy.lastPoisonTick = now;
+                }
+
+                let emissiveColor = 0x000000;
+                if (now < GameState.enemy.poisonEndTime && now - GameState.enemy.lastPoisonTick < 200) {
+                    emissiveColor = 0x00ff00; 
+                } else if (now <= GameState.enemy.freezeTime) {
+                    emissiveColor = 0x0044aa; 
+                }
+                
+                GameState.enemy.mesh.children.forEach(child => {
+                    if (child.material && child.material.emissive) {
+                         child.material.emissive.setHex(emissiveColor);
+                    }
+                });
+
+                if (now > GameState.enemy.freezeTime) {
+                    const moveSpeed = GameState.enemy.isBoss ? 0.0015 : 0.0008;
+                    GameState.enemy.mesh.position.x = Math.sin(now * moveSpeed) * 5;
+                    
+                    const shootDelay = GameState.enemy.isBoss ? 600 : 1000;
+                    if (now - GameState.enemy.lastShootTime >= shootDelay) {
+                        shootProjectile(false, GameState.enemy.isBoss ? 'boss' : GameState.enemy.type.toLowerCase());
+                        GameState.enemy.lastShootTime = now;
+                    }
+                }
+            }
+        }
+
+        function damageEnemy(amount) {
+            if (!GameState.enemy.active) return; 
+
+            GameState.enemy.hp -= amount;
+            if (GameState.enemy.hp <= 0) {
+                GameState.enemy.hp = 0;
+                createExplosion(GameState.enemy.mesh.position, 0xffff00);
+                createExplosion(GameState.enemy.mesh.position, 0xff0000);
+                scene.remove(GameState.enemy.mesh);
+                GameState.enemy.active = false;
+                document.getElementById('enemy-ui').style.opacity = '0';
+                
+                GameState.player.exp += GameState.enemy.isBoss ? 150 : 50;
+                
+                let dropCrystal = GameState.enemy.isBoss 
+                    ? Math.floor(Math.random() * 51) + 100 
+                    : Math.floor(Math.random() * 16) + 15;
+                
+                if (GameState.player.skills.wealthy) {
+                    dropCrystal = Math.floor(dropCrystal * 1.5);
+                }
+
+                GameState.player.crystals += dropCrystal;
+                
+                let isLevelUp = false;
+                if(GameState.player.exp >= 100) {
+                    GameState.player.level++;
+                    GameState.player.exp -= 100;
+                    GameState.player.maxHp += 20;
+                    GameState.player.hp = GameState.player.maxHp;
+                    document.getElementById('player-level').innerText = GameState.player.level;
+                    isLevelUp = true;
+                }
+                
+                updateUI();
+                
+                setTimeout(() => {
+                    if (isLevelUp) {
+                        openLevelUp(true);
+                    } else {
+                        openShop();
+                    }
+                }, 1500);
+            } else {
+                updateUI();
+            }
+        }
+
+        function damagePlayer(amount) {
+            GameState.player.hp -= amount;
+            camera.position.x = (Math.random() - 0.5) * 1;
+            camera.position.y = (Math.random() - 0.5) * 1;
+            setTimeout(() => { camera.position.set(0,0,10); }, 50);
+
+            if (GameState.player.hp <= 0) {
+                GameState.player.hp = 0;
+                gameOver();
+            }
+            updateUI();
+        }
+
+        function updateUI() {
+            document.getElementById('player-hp').style.width = Math.max(0, (GameState.player.hp / GameState.player.maxHp * 100)) + '%';
+            document.getElementById('player-exp').innerText = GameState.player.exp;
+            document.getElementById('player-crystal').innerText = GameState.player.crystals;
+            
+            if (GameState.enemy.active) {
+                document.getElementById('enemy-hp').style.width = Math.max(0, (GameState.enemy.hp / GameState.enemy.maxHp * 100)) + '%';
+            }
+        }
+
+        // --- Level Up System ---
+        function openLevelUp(openShopAfter = false) {
+            GameState.isLevelUpOpen = true;
+            GameState.openShopAfterLevelUp = openShopAfter;
+            
+            document.getElementById('levelup-screen').classList.remove('hidden');
+            document.getElementById('levelup-screen').classList.add('flex');
+            document.getElementById('new-level-display').innerText = GameState.player.level;
+            
+            const availableSkills = SKILL_POOL.filter(s => !GameState.player.skills[s.id]);
+            const shuffled = availableSkills.sort(() => 0.5 - Math.random());
+            const choices = shuffled.slice(0, 3);
+            
+            const container = document.getElementById('skill-choices');
+            container.innerHTML = ''; 
+            
+            if (choices.length === 0) {
+                choices.push({ id: 'heal', name: 'ฟื้นฟูพลัง 💖', desc: 'ฟื้นฟู HP เต็มและเพิ่ม Max HP +50', icon: '💖' });
+            }
+            
+            choices.forEach(skill => {
+                const btn = document.createElement('button');
+                btn.className = 'flex flex-col items-center justify-center bg-gray-900 border-2 border-yellow-400 rounded-2xl p-4 md:p-6 hover:bg-gray-800 hover:scale-105 transition w-40 md:w-64 shadow-[0_0_20px_rgba(250,204,21,0.4)] cursor-pointer';
+                btn.innerHTML = `
+                    <span class="text-4xl md:text-6xl mb-2 md:mb-4 drop-shadow-md">${skill.icon}</span>
+                    <span class="text-white font-bold text-base md:text-xl mb-2 md:mb-3 text-center drop-shadow-md">${skill.name}</span>
+                    <span class="text-xs md:text-sm text-gray-300 text-center">${skill.desc}</span>
+                `;
+                btn.onclick = () => selectSkill(skill.id);
+                container.appendChild(btn);
+            });
+            
+            GameState.projectiles.forEach(p => scene.remove(p));
+            GameState.projectiles = [];
+        }
+
+        function selectSkill(id) {
+            if (id === 'heal') {
+                GameState.player.maxHp += 50;
+                GameState.player.hp = GameState.player.maxHp;
+            } else {
+                GameState.player.skills[id] = true;
+                
+                if (id === 'lightning') {
+                    const guide = document.getElementById('controls-guide');
+                    guide.innerHTML += `<div class="bg-black bg-opacity-60 text-white p-2 rounded-lg text-xs md:text-sm border border-yellow-500">☝ ชี้ 1 นิ้ว = ยิงสายฟ้า</div>`;
+                }
+                
+                if (id === 'rapidFire') {
+                    GameState.shootCooldown = Math.max(150, GameState.shootCooldown * 0.7);
+                }
+            }
+            
+            document.getElementById('levelup-screen').classList.add('hidden');
+            document.getElementById('levelup-screen').classList.remove('flex');
+            GameState.isLevelUpOpen = false;
+            
+            updateUI();
+            
+            if (GameState.openShopAfterLevelUp) {
+                openShop();
+            }
+        }
+
+        // --- Shop System ---
+        function openShop() {
+            GameState.isShopOpen = true;
+            document.getElementById('shop-screen').classList.remove('hidden');
+            document.getElementById('shop-screen').classList.add('flex');
+            document.getElementById('shop-crystal-display').innerText = GameState.player.crystals;
+            
+            GameState.projectiles.forEach(p => scene.remove(p));
+            GameState.projectiles = [];
+        }
+
+        function closeShop() {
+            GameState.isShopOpen = false;
+            document.getElementById('shop-screen').classList.add('hidden');
+            document.getElementById('shop-screen').classList.remove('flex');
+            
+            GameState.wave++;
+            document.getElementById('wave-display').innerText = GameState.wave;
+            
+            spawnEnemy(); 
+        }
+
+        function buyUpgrade(type) {
+            let cost = 0;
+            if (type === 'hp') cost = 20;
+            if (type === 'damage') cost = 30;
+            if (type === 'cooldown') cost = 40;
+
+            if (GameState.player.crystals >= cost) {
+                GameState.player.crystals -= cost;
+                document.getElementById('shop-crystal-display').innerText = GameState.player.crystals;
+                
+                if (type === 'hp') {
+                    GameState.player.maxHp += 50;
+                    GameState.player.hp = GameState.player.maxHp; 
+                } else if (type === 'damage') {
+                    GameState.player.damage += 10;
+                } else if (type === 'cooldown') {
+                    GameState.shootCooldown = Math.max(150, GameState.shootCooldown - 100); 
+                }
+                
+                updateUI();
+                
+                const display = document.getElementById('shop-crystal-display');
+                display.style.color = '#22c55e'; 
+                setTimeout(() => { display.style.color = '#67e8f9'; }, 300);
+            } else {
+                const display = document.getElementById('shop-crystal-display');
+                display.style.color = '#ef4444'; 
+                setTimeout(() => { display.style.color = '#67e8f9'; }, 300);
+            }
+        }
+
+        function gameOver() {
+            GameState.isRunning = false;
+            menuScreen.classList.remove('hidden');
+            menuScreen.querySelector('h1').innerText = "GAME OVER";
+            startBtn.innerText = "เล่นอีกครั้ง";
+            startBtn.classList.remove('hidden'); 
+            loadingText.classList.add('hidden'); 
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            updateGame();
+            renderer.render(scene, camera);
+        }
+
+        let isCameraStarted = false;
+
+        function resetGame() {
+            if (GameState.enemy.mesh) {
+                scene.remove(GameState.enemy.mesh);
+                GameState.enemy.active = false;
+            }
+            GameState.projectiles.forEach(p => scene.remove(p));
+            GameState.projectiles = [];
+            GameState.particles.forEach(p => scene.remove(p));
+            GameState.particles = [];
+
+            GameState.player = { 
+                hp: 100, maxHp: 100, exp: 0, level: 1, crystals: 0, positionX: 0, isShielded: false, damage: 20,
+                skills: { lightning: false, vampire: false, doubleShot: false, freeze: false, crit: false, tripleShot: false, rapidFire: false, wealthy: false, poison: false }
+            };
+            GameState.wave = 1;
+            GameState.shootCooldown = 500;
+
+            document.getElementById('wave-display').innerText = GameState.wave;
+            document.getElementById('player-level').innerText = GameState.player.level;
+            
+            document.getElementById('controls-guide').innerHTML = `
+                <div class="bg-black bg-opacity-60 text-white p-2 rounded-lg text-xs md:text-sm border border-gray-600">👊 กำหมัด = ยิงลูกไฟ</div>
+                <div class="bg-black bg-opacity-60 text-white p-2 rounded-lg text-xs md:text-sm border border-gray-600">✋ แบมือ = กางโล่</div>
+                <div class="bg-black bg-opacity-60 text-white p-2 rounded-lg text-xs md:text-sm border border-gray-600">✌ สองนิ้ว = ยิงน้ำแข็ง</div>
+                <div class="bg-black bg-opacity-60 text-white p-2 rounded-lg text-xs md:text-sm border border-gray-600">ขยับมือ = บังคับมังกร</div>
+            `;
+
+            spawnEnemy();
+            updateUI();
+        }
+
+        startBtn.addEventListener('click', async () => {
+            startBtn.classList.add('hidden');
+            loadingText.innerText = "กำลังเปิดกล้องและเชื่อมต่อ AI...";
+            loadingText.classList.remove('hidden', 'text-red-500');
+            loadingText.classList.add('text-yellow-400');
+            
+            try {
+                if (!isCameraStarted) {
+                    await cameraUtils.start();
+                    isCameraStarted = true;
+                }
+                
+                menuScreen.classList.add('hidden');
+                GameState.isRunning = true;
+                resetGame(); 
+                
+            } catch (error) {
+                // เปลี่ยนจากการใช้ alert เป็นการแสดงข้อความบนหน้าจอแทน
+                loadingText.innerText = "เกิดข้อผิดพลาด: ไม่สามารถเข้าถึงกล้องได้ กรุณาอนุญาตการใช้งานกล้องในเบราว์เซอร์แล้วลองใหม่";
+                loadingText.classList.replace('text-yellow-400', 'text-red-500');
+                startBtn.classList.remove('hidden');
+            }
+        });
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Start Three.js loop
+        animate();
+
+    </script>
+</body>
+</html>
